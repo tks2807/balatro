@@ -49,7 +49,9 @@ class PlayerRun:
     hand_levels: dict[HandType, int] = field(default_factory=dict)
     eliminated: bool = False
     deck: list[Card] = field(default_factory=list)   # ПОСТОЯННАЯ колода (улучшения живут тут)
+    hand_size_delta: int = 0   # постоянное изменение размера руки (Уиджа, Эктоплазма)
     tarots: list[str] = field(default_factory=list)  # инвентарь таро (id), макс 2
+    vouchers: set = field(default_factory=set)       # купленные ваучеры (id)
 
     def __post_init__(self):
         if not self.deck:
@@ -59,12 +61,21 @@ class PlayerRun:
     def owned_joker_ids(self) -> set[str]:
         return {j.id for j in self.jokers}
 
+    def joker_slots(self) -> int:
+        from vouchers import extra_joker_slots
+        base = 5 + extra_joker_slots(self.vouchers)
+        base += sum(1 for j in self.jokers if j.edition == "negative")
+        return base
+
     def add_joker(self, jid: str, edition: str = "") -> bool:
-        if len(self.jokers) >= 5 or jid in self.owned_joker_ids():
+        if jid in self.owned_joker_ids():
+            return False
+        if len(self.jokers) >= self.joker_slots() and edition != "negative":
             return False
         import dataclasses
         j = dataclasses.replace(JOKERS_BY_ID[jid])  # КОПИЯ, чтобы эдишн был личным
         j.edition = edition
+        j.state = {}                                # свежее состояние растущего джокера
         self.jokers.append(j)
         return True
 
@@ -97,9 +108,10 @@ class RoundState:
     control_msg_id: int = 0
     blind: str = ""            # "small" | "big" (для подписи PvE-раунда)
     to_destroy: list = field(default_factory=list)  # стеклянные карты на уничтожение
+    extra_hand_delta: int = 0  # постоянный сдвиг размера руки игрока (спектральные)
 
     def hand_size(self) -> int:
-        return max(1, HAND_SIZE + self.modifier.hand_size_delta)
+        return max(1, HAND_SIZE + self.modifier.hand_size_delta + self.extra_hand_delta)
 
     def max_hands(self) -> int:
         if self.modifier.max_hands_override is not None:
@@ -126,10 +138,12 @@ class RoundState:
 
 
 def new_round(modifier: Modifier, is_pvp: bool, target: int, seed: int | None,
-              deck_cards: list[Card] | None = None) -> RoundState:
+              deck_cards: list[Card] | None = None, extra_hand_delta: int = 0,
+              extra_hands: int = 0, extra_discards: int = 0) -> RoundState:
     rs = RoundState(deck=Deck(cards=deck_cards, seed=seed), modifier=modifier,
-                    is_pvp=is_pvp, target=target)
-    rs.hands_left = rs.max_hands()
+                    is_pvp=is_pvp, target=target, extra_hand_delta=extra_hand_delta)
+    rs.hands_left = rs.max_hands() + extra_hands
+    rs.discards_left = DISCARDS_PER_ROUND + extra_discards
     rs.deal()
     return rs
 
@@ -176,10 +190,15 @@ class Match:
             self.rounds[p.user_id] = self._pve_round("small", p.user_id)
 
     def _pve_round(self, blind: str, uid: int) -> RoundState:
+        from vouchers import extra_hands, extra_discards, extra_hand_size
+        p = self.players[uid]
         rs = new_round(NONE, is_pvp=False,
                        target=pve_threshold(self.ante, blind),
                        seed=self.rng.randint(0, 1_000_000),
-                       deck_cards=self.players[uid].deck)
+                       deck_cards=p.deck,
+                       extra_hand_delta=p.hand_size_delta + extra_hand_size(p.vouchers),
+                       extra_hands=extra_hands(p.vouchers),
+                       extra_discards=extra_discards(p.vouchers))
         rs.blind = blind
         return rs
 
@@ -222,9 +241,14 @@ class Match:
         if uid in self.pvp_joined:
             return self.rounds.get(uid)
         self.pvp_joined.add(uid)
+        from vouchers import extra_hands, extra_discards, extra_hand_size
+        p = self.players[uid]
         rs = new_round(self.pvp_modifier, is_pvp=True, target=0,
                        seed=self.rng.randint(0, 1_000_000),
-                       deck_cards=self.players[uid].deck)
+                       deck_cards=p.deck,
+                       extra_hand_delta=p.hand_size_delta + extra_hand_size(p.vouchers),
+                       extra_hands=extra_hands(p.vouchers),
+                       extra_discards=extra_discards(p.vouchers))
         self.rounds[uid] = rs
         return rs
 

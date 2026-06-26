@@ -36,6 +36,8 @@ ENHANCEMENTS = {
     "glass": ("Стекло", "🔷", "x2 mult, но 1/4 шанс разбиться"),
     "gold":  ("Золото", "🟡", "+$3, если в руке в конце раунда"),
     "wild":  ("Дикая", "🌈", "считается любой мастью"),
+    "stone": ("Камень", "🪨", "+50 чипов, без ранга и масти, всегда считается"),
+    "lucky": ("Удача", "🍀", "1/5: +20 mult; 1/15: +$20"),
 }
 
 # эдишены (на картах и джокерах)
@@ -43,6 +45,15 @@ EDITIONS = {
     "foil":  ("Фольга", "✦", "+50 чипов"),
     "holo":  ("Голограмма", "✧", "+10 mult"),
     "poly":  ("Полихром", "🌀", "x1.5 mult"),
+    "negative": ("Негатив", "🟪", "+1 слот джокера (только для джокеров)"),
+}
+
+# печати на картах
+SEALS = {
+    "red":    ("Красная печать", "🟥", "ретриггер этой карты"),
+    "gold":   ("Золотая печать", "🟨", "+$3 при розыгрыше"),
+    "blue":   ("Синяя печать", "🟦", "планета, если карта в руке в конце раунда"),
+    "purple": ("Фиолетовая печать", "🟪", "таро при сбросе этой карты"),
 }
 
 
@@ -52,6 +63,7 @@ class Card:
     suit: Suit
     enhancement: str = ""
     edition: str = ""
+    seal: str = ""
 
     @property
     def name(self) -> str:
@@ -69,12 +81,18 @@ class Card:
     def is_wild(self) -> bool:
         return self.enhancement == "wild"
 
+    @property
+    def is_stone(self) -> bool:
+        return self.enhancement == "stone"
+
     def mark(self) -> str:
         m = ""
         if self.enhancement:
             m += ENHANCEMENTS[self.enhancement][1]
         if self.edition:
             m += EDITIONS[self.edition][1]
+        if self.seal:
+            m += SEALS[self.seal][1]
         return m
 
     def __str__(self) -> str:

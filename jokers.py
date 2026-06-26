@@ -23,6 +23,8 @@ class ScoreContext:
     money_earned: int = 0    # деньги от джокеров (Самоцвет и т.п.)
     rng: "object" = None     # для случайных эффектов (Опечатка)
     held: list = None        # карты, оставшиеся в руке (для Доски и т.п.)
+    rules: "object" = None   # Rules (Pareidolia и т.п.)
+    current_joker: "object" = None  # джокер, чей apply сейчас выполняется
 
 
 @dataclass
@@ -36,6 +38,7 @@ class Joker:
     rarity: str = "common"
     edition: str = ""        # foil | holo | poly | "" (даёт доп. эффект при скоринге)
     eor: Callable = None     # эффект в конце раунда: (run) -> сколько денег добавить
+    state: dict = field(default_factory=dict)  # состояние растущих джокеров
 
 
 def _count_suit(ctx, suit):
@@ -77,8 +80,12 @@ def _even_steven(ctx):
 def _odd_todd(ctx):
     ctx.chips += 31 * sum(1 for c in ctx.scoring_cards if c.rank in ODD_RANKS)
 
+def _faces(ctx):
+    from poker import is_face
+    return sum(1 for c in ctx.scoring_cards if is_face(c, ctx.rules))
+
 def _scary_face(ctx):
-    ctx.chips += 30 * sum(1 for c in ctx.scoring_cards if c.is_face)
+    ctx.chips += 30 * _faces(ctx)
 
 def _abstract(ctx):
     ctx.mult += 3 * len(ctx.run.jokers)
@@ -121,7 +128,7 @@ def _walkie(ctx):
     ctx.chips += 10 * n; ctx.mult += 4 * n
 
 def _smiley(ctx):
-    ctx.mult += 5 * sum(1 for c in ctx.scoring_cards if c.is_face)
+    ctx.mult += 5 * _faces(ctx)
 
 def _rough_gem(ctx):
     ctx.money_earned += sum(1 for c in ctx.scoring_cards if c.suit == Suit.DIAMONDS)
@@ -135,7 +142,8 @@ def _square(ctx):
         ctx.chips += 20
 
 def _photograph(ctx):
-    if any(c.is_face for c in ctx.scoring_cards):
+    from poker import is_face
+    if any(is_face(c, ctx.rules) for c in ctx.scoring_cards):
         ctx.mult *= 2
 
 def _steel_joker(ctx):
@@ -178,6 +186,56 @@ def _golden_eor(run):
 
 def _cloud9_eor(run):
     return sum(1 for c in getattr(run, "deck", []) if c.rank == 9)
+
+
+# --- Фаза 1: правила/ретриггер (эффект в движке, apply пустой) ---
+def _noop(ctx):
+    pass
+
+# растущие (читают/пишут ctx.current_joker.state) ---
+def _ride_bus(ctx):
+    from poker import is_face
+    st = ctx.current_joker.state
+    if any(is_face(c, ctx.rules) for c in ctx.scoring_cards):
+        st["m"] = 0
+    else:
+        st["m"] = st.get("m", 0) + 1
+    ctx.mult += st["m"]
+
+def _green_joker(ctx):
+    st = ctx.current_joker.state
+    st["m"] = st.get("m", 0) + 1
+    ctx.mult += st["m"]
+
+def _obelisk(ctx):
+    st = ctx.current_joker.state
+    st["x"] = st.get("x", 0.0) + 0.2
+    ctx.mult *= (1 + st["x"])
+
+def _ice_cream(ctx):
+    st = ctx.current_joker.state
+    val = st.get("c", 100)
+    ctx.chips += val
+    st["c"] = max(0, val - 5)
+
+def _lucky_cat(ctx):
+    st = ctx.current_joker.state
+    triggered = any(c.enhancement == "lucky" for c in ctx.scoring_cards)
+    if triggered:
+        st["x"] = st.get("x", 0.0) + 0.25
+    if st.get("x"):
+        ctx.mult *= (1 + st["x"])
+
+# экономические/вероятностные ---
+def _business(ctx):
+    from poker import is_face
+    for c in ctx.scoring_cards:
+        if is_face(c, ctx.rules) and ctx.rng and ctx.rng.random() < 0.5:
+            ctx.money_earned += 2
+
+def _to_the_moon_eor(run):
+    # доп. проценты: ещё +1 за каждые $5 (усиливает экономику)
+    return min(5, max(0, run.money) // 5)
 
 
 ALL_JOKERS: list[Joker] = [
@@ -273,6 +331,53 @@ ALL_JOKERS: list[Joker] = [
           _flat_mult(0), eor=_golden_eor),
     Joker("cloud9", "Облако 9", 7, "+$1 за каждую девятку в колоде (конец раунда).",
           _flat_mult(0), eor=_cloud9_eor, rarity="uncommon"),
+
+    # --- Фаза 1: гибкие правила ---
+    Joker("four_fingers", "Четыре пальца", 7,
+          "Флеши и стриты можно собирать из 4 карт.", _noop, rarity="uncommon"),
+    Joker("shortcut", "Кратчайший путь", 7,
+          "Стриты можно собирать с разрывами в 1 ранг.", _noop, rarity="uncommon"),
+    Joker("smeared", "Размазанный джокер", 7,
+          "Червы=бубны, пики=трефы для флешей.", _noop, rarity="uncommon"),
+    Joker("pareidolia", "Парейдолия", 7,
+          "Все карты считаются фигурными.", _noop, rarity="uncommon"),
+
+    # --- Фаза 1: ретриггер ---
+    Joker("hack", "Взлом", 6, "Ретриггер сыгранных 2, 3, 4 и 5.", _noop, rarity="uncommon"),
+    Joker("sock_buskin", "Носок и Котурн", 6,
+          "Ретриггер сыгранных фигурных карт.", _noop, rarity="uncommon"),
+    Joker("dusk", "Сумерки", 5,
+          "Ретриггер всех карт в последней руке раунда.", _noop, rarity="uncommon"),
+    Joker("seltzer", "Зельтер", 6,
+          "Ретриггер всех сыгранных карт.", _noop, rarity="rare"),
+    Joker("mime", "Мим", 5,
+          "Ретриггер способностей карт, оставшихся в руке.", _noop, rarity="uncommon"),
+
+    # --- Фаза 1: копирующие ---
+    Joker("blueprint", "Чертёж", 10,
+          "Копирует способность джокера справа.", _noop, order=0, rarity="rare"),
+    Joker("brainstorm", "Мозговой штурм", 10,
+          "Копирует способность самого левого джокера.", _noop, order=0, rarity="rare"),
+
+    # --- Фаза 1: растущие ---
+    Joker("ride_bus", "Заяц в автобусе", 6,
+          "+1 mult за каждую руку подряд без фигурных карт.", _ride_bus, rarity="common"),
+    Joker("green_joker", "Зелёный джокер", 4,
+          "+1 mult за каждую сыгранную руку.", _green_joker, rarity="common"),
+    Joker("obelisk", "Обелиск", 8,
+          "+0.2 к xmult за каждую сыгранную руку.", _obelisk, order=10, rarity="rare"),
+    Joker("ice_cream", "Мороженое", 5,
+          "+100 чипов, тает на 5 каждую руку.", _ice_cream, rarity="common"),
+    Joker("lucky_cat", "Удачливый кот", 6,
+          "+0.25 к xmult за каждую сработавшую удачу.", _lucky_cat,
+          order=10, rarity="uncommon"),
+
+    # --- Фаза 1: экономика/вероятность ---
+    Joker("business", "Визитка", 4,
+          "Фигурные карты дают 1/2 шанс +$2.", _business),
+    Joker("to_the_moon", "На Луну", 5,
+          "Удвоенные проценты с денег в конце раунда.", _flat_mult(0),
+          eor=_to_the_moon_eor, rarity="uncommon"),
 ]
 
 JOKERS_BY_ID = {j.id: j for j in ALL_JOKERS}

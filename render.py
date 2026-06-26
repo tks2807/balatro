@@ -76,6 +76,10 @@ def _draw_card(d: ImageDraw.ImageDraw, x: int, y: int, card: Card,
     if card.edition:
         tag = (tag + "·" if tag else "") + EDITIONS[card.edition][0]
         band = band or (150, 120, 60)
+    if getattr(card, "seal", ""):
+        from cards import SEALS
+        tag = (tag + "·" if tag else "") + SEALS[card.seal][0].split()[0]
+        band = band or (120, 70, 130)
     if tag and not debuffed:
         d.rectangle([x, y + CH - 22, x + CW, y + CH], fill=band)
         f_tag = _font(13)

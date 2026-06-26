@@ -28,10 +28,10 @@ class Shop:
     rerolls_done: int = 0
 
 
-def _joker_item(j: Joker, rng) -> ShopItem:
+def _joker_item(j: Joker, rng, ed_chance=EDITION_CHANCE) -> ShopItem:
     edition = ""
     cost = j.cost
-    if rng.random() < EDITION_CHANCE:
+    if rng.random() < ed_chance:
         edition = rng.choice(["foil", "holo", "poly"])
         cost += {"foil": 2, "holo": 3, "poly": 4}[edition]
     name = j.name + (f" {EDITIONS[edition][1]}" if edition else "")
@@ -50,35 +50,65 @@ def _tarot_item(t: Tarot) -> ShopItem:
     return ShopItem("tarot", t.id, f"🔮 {t.name}", t.cost, t.desc)
 
 
-def generate_shop(rng, owned_joker_ids: set[str]) -> Shop:
+def _voucher_item(v) -> ShopItem:
+    return ShopItem("voucher", v.id, f"🎟 {v.name}", v.cost, v.desc)
+
+
+def _random_item(rng, pool, taken, vouchers):
+    """Случайный товар с учётом смещений ваучеров (Торговец таро/планетами)."""
+    import vouchers as V
+    ed = V.edition_chance(vouchers)
+    w_joker, w_tarot, w_planet, w_pack = 30, 20, 20, 25
+    if "tarot_merchant" in vouchers: w_tarot *= 2
+    if "planet_merchant" in vouchers: w_planet *= 2
+    rest = [j for j in pool if j.id not in taken]
+    kinds, weights = [], []
+    if rest: kinds.append("joker"); weights.append(w_joker)
+    kinds += ["tarot", "planet", "pack"]; weights += [w_tarot, w_planet, w_pack]
+    kind = rng.choices(kinds, weights=weights)[0]
+    if kind == "joker":
+        return _joker_item(rng.choice(rest), rng, ed)
+    if kind == "tarot":
+        return _tarot_item(rng.choice(ALL_TAROTS))
+    if kind == "planet":
+        return _planet_item(rng.choice(list(PLANETS.keys())))
+    return _pack_item(rng.choice(list(PACK_TYPES.keys())))
+
+
+def generate_shop(rng, owned_joker_ids: set[str], vouchers=None) -> Shop:
+    import vouchers as V
+    vset = vouchers or set()
     pool = [j for j in ALL_JOKERS if j.id not in owned_joker_ids]
+    n_slots = V.shop_slots(vset)
+    ed = V.edition_chance(vset)
     items: list[ShopItem] = []
-    # слот 1: джокер (если есть)
     if pool:
-        items.append(_joker_item(rng.choice(pool), rng))
-    # слот 2: планета или таро
-    if rng.random() < 0.5:
-        items.append(_planet_item(rng.choice(list(PLANETS.keys()))))
-    else:
-        items.append(_tarot_item(rng.choice(ALL_TAROTS)))
-    # слот 3: случайно джокер / планета / таро / бустер-пак
-    roll = rng.random()
-    rest = [j for j in pool if j.id not in {i.ref for i in items}]
-    if roll < 0.3 and rest:
-        items.append(_joker_item(rng.choice(rest), rng))
-    elif roll < 0.5:
-        items.append(_tarot_item(rng.choice(ALL_TAROTS)))
-    elif roll < 0.75:
-        items.append(_pack_item(rng.choice(list(PACK_TYPES.keys()))))
-    else:
-        items.append(_planet_item(rng.choice(list(PLANETS.keys()))))
-    return Shop(items=items)
+        items.append(_joker_item(rng.choice(pool), rng, ed))
+    while len(items) < n_slots:
+        taken = {i.ref for i in items}
+        items.append(_random_item(rng, pool, taken, vset))
+    # товар-ваучер (один доступный, с шансом ~50%)
+    avail = V.available(vset)
+    if avail and rng.random() < 0.5:
+        items.append(_voucher_item(rng.choice(avail)))
+    # скидка ваучерами
+    disc = V.shop_discount(vset)
+    if disc != 1.0:
+        import math
+        for it in items:
+            if it.kind != "voucher":
+                it.cost = max(1, math.ceil(it.cost * disc))
+    sh = Shop(items=items)
+    sh.reroll_cost = max(0, REROLL_BASE - V.reroll_discount(vset))
+    return sh
 
 
-def reroll(shop: Shop, rng, owned_joker_ids: set[str]) -> Shop:
-    new = generate_shop(rng, owned_joker_ids)
+def reroll(shop: Shop, rng, owned_joker_ids: set[str], vouchers=None) -> Shop:
+    import vouchers as V
+    vset = vouchers or set()
+    new = generate_shop(rng, owned_joker_ids, vset)
     new.rerolls_done = shop.rerolls_done + 1
-    new.reroll_cost = REROLL_BASE + new.rerolls_done
+    new.reroll_cost = max(0, REROLL_BASE + new.rerolls_done - V.reroll_discount(vset))
     return new
 
 
@@ -91,6 +121,7 @@ PACK_TYPES = {
     "celestial": ("🪐 Небесный пак", 3, 4, "planet"),
     "buffoon":   ("🎭 Шутовской пак", 2, 5, "joker"),
     "standard":  ("🎴 Стандартный пак", 3, 4, "card"),
+    "spectral":  ("👻 Спектральный пак", 2, 6, "spectral"),
 }
 
 
@@ -104,6 +135,7 @@ class PackOption:
     rank: int = 0
     suit_key: str = ""
     enhancement: str = ""
+    seal: str = ""
 
 
 def _pack_item(ptype: str) -> ShopItem:
@@ -130,12 +162,19 @@ def generate_pack_options(ptype: str, rng, owned_joker_ids: set[str]) -> list[Pa
             label = j.name + (f" {EDITIONS[ed][1]}" if ed else "")
             opts.append(PackOption("joker", j.id, f"🃏 {label} — {j.desc}", edition=ed))
     elif content == "card":
-        from cards import RANKS, Suit, ENHANCEMENTS
+        from cards import RANKS, Suit, ENHANCEMENTS, SEALS
         for _ in range(n):
             rank = rng.choice(list(RANKS.keys()))
             suit = rng.choice(list(Suit))
-            enh = rng.choice(["", "", "bonus", "mult", "steel", "glass", "gold", "wild"])
+            enh = rng.choice(["", "", "bonus", "mult", "steel", "glass",
+                              "gold", "wild", "stone", "lucky"])
+            seal = rng.choice(["", "", "", "", "red", "gold", "blue", "purple"])
             etxt = f" ({ENHANCEMENTS[enh][0]})" if enh else ""
-            opts.append(PackOption("card", "", f"🎴 {RANKS[rank][0]}{suit.symbol}{etxt}",
-                                   rank=rank, suit_key=suit.key, enhancement=enh))
+            stxt = f" +{SEALS[seal][0]}" if seal else ""
+            opts.append(PackOption("card", "", f"🎴 {RANKS[rank][0]}{suit.symbol}{etxt}{stxt}",
+                                   rank=rank, suit_key=suit.key, enhancement=enh, seal=seal))
+    elif content == "spectral":
+        from spectrals import ALL_SPECTRALS
+        for s in rng.sample(ALL_SPECTRALS, min(n, len(ALL_SPECTRALS))):
+            opts.append(PackOption("spectral", s.id, f"👻 {s.name} — {s.desc}"))
     return opts

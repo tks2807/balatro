@@ -124,7 +124,7 @@ def shop_text(run: PlayerRun, shop: Shop) -> str:
         lines.append(f"<b>{i+1}.</b> {it.name} — <b>${it.cost}</b>\n    <i>{it.desc}</i>")
     lines.append("")
     if run.jokers:
-        lines.append(f"🃏 <b>Твои джокеры</b> ({len(run.jokers)}/5, слева направо — порядок подсчёта):")
+        lines.append(f"🃏 <b>Твои джокеры</b> ({len(run.jokers)}/{run.joker_slots()}, слева направо — порядок подсчёта):")
         for i, j in enumerate(run.jokers):
             lines.append(f"  <b>{i+1}.</b> {joker_label(j)} — <i>{j.desc}</i>")
     else:
@@ -132,6 +132,10 @@ def shop_text(run: PlayerRun, shop: Shop) -> str:
     lv = levels_str(run)
     if lv:
         lines.append(lv)
+    if run.vouchers:
+        from vouchers import VOUCHERS_BY_ID
+        names = [VOUCHERS_BY_ID[v].name for v in run.vouchers if v in VOUCHERS_BY_ID]
+        lines.append("🎟 Ваучеры: " + ", ".join(names))
     return "\n".join(lines)
 
 
@@ -345,7 +349,7 @@ async def cb_play(q, ctx):
     cards = rs.selected_cards()
     held = [c for i, c in enumerate(rs.hand) if i not in rs.selected]
     result = score_hand(cards, run, rs.modifier, rs.discards_left,
-                        held=held, rng=m.rng)
+                        held=held, rng=m.rng, is_final=(rs.hands_left == 1))
     rs.score += result.total
     if result.money_earned:
         run.money += result.money_earned
@@ -385,10 +389,18 @@ async def cb_discard(q, ctx):
         return await q.answer("Сбросов не осталось.")
     if not rs.selected:
         return await q.answer("Выбери карты для сброса.")
+    purple = [c for c in rs.selected_cards() if c.seal == "purple"]
     rs.remove_selected()
     rs.discards_left -= 1
     rs.deal()
     await q.answer("Сброшено.")
+    if purple:
+        from tarots import ALL_TAROTS, use_tarot
+        notes = []
+        for _ in purple:
+            t = m.rng.choice(ALL_TAROTS)
+            notes.append("🟪→🔮 " + use_tarot(t, run, m.rng))
+        await ctx.bot.send_message(uid, "\n".join(notes))
     await q.edit_message_text(round_text(rs, run), parse_mode="HTML",
                              reply_markup=round_keyboard(rs))
     await safe_photo(ctx, uid, render_hand(
@@ -432,6 +444,13 @@ async def _round_end_effects(ctx, m: Match, run: PlayerRun):
     if gold:
         run.money += 3 * gold
         notes.append(f"🟡 Золотые карты в руке: +${3 * gold}")
+    blue = [c for c in rs.hand if c.seal == "blue"]
+    if blue:
+        from scoring import PLANETS
+        for _ in blue:
+            pid = m.rng.choice(list(PLANETS.keys()))
+            run.level_up(pid)
+        notes.append(f"🟦 Синяя печать: +{len(blue)} уровень(я) комбинаций.")
     for c in rs.to_destroy:
         if c in run.deck:
             run.deck.remove(c)
@@ -455,7 +474,9 @@ async def finish_pve(q, ctx, m: Match, run: PlayerRun, won: bool):
     blind_name = BLIND_NAMES.get(m.rounds[uid].blind, "Блайнд")
     if won:
         # награда: база + проценты с денег (1 за каждые $5, макс 5)
-        reward = 4 + min(5, run.money // 5)
+        from vouchers import interest_cap
+        cap = interest_cap(run.vouchers)
+        reward = 4 + min(cap, run.money // 5)
         run.money += reward
         await ctx.bot.send_message(
             uid, f"✅ {blind_name} побит! +${reward} (всего ${run.money}).")
@@ -470,7 +491,7 @@ async def finish_pve(q, ctx, m: Match, run: PlayerRun, won: bool):
                 m.chat_id, f"☠️ {run.name} выбыл, не пройдя {blind_name.lower()}.")
             return await check_pve_eliminations(ctx, m)
     # магазин
-    m.shops[uid] = generate_shop(m.rng, run.owned_joker_ids())
+    m.shops[uid] = generate_shop(m.rng, run.owned_joker_ids(), run.vouchers)
     await ctx.bot.send_message(uid, shop_text(run, m.shops[uid]),
                                parse_mode="HTML",
                                reply_markup=shop_keyboard(run, m.shops[uid]))
@@ -518,6 +539,9 @@ async def cb_buy(q, ctx, slot: int):
     elif it.kind == "tarot":
         from tarots import TAROTS_BY_ID, use_tarot
         tarot_result = use_tarot(TAROTS_BY_ID[it.ref], run, m.rng)
+    elif it.kind == "voucher":
+        run.vouchers.add(it.ref)
+        tarot_result = f"🎟 Ваучер активирован: {it.name}"
     run.money -= it.cost
     shop.items.pop(slot)
     await q.answer(f"Куплено: {it.name}")
@@ -557,6 +581,9 @@ async def cb_pick(q, ctx, idx: int):
         if o.kind == "tarot":
             from tarots import TAROTS_BY_ID, use_tarot
             msg = "🔮 " + use_tarot(TAROTS_BY_ID[o.ref], run, m.rng)
+        elif o.kind == "spectral":
+            from spectrals import SPECTRALS_BY_ID, use_spectral
+            msg = "👻 " + use_spectral(SPECTRALS_BY_ID[o.ref], run, m.rng)
         elif o.kind == "planet":
             run.level_up(o.ref)
             msg = f"🪐 Уровень комбинации повышен."
@@ -568,7 +595,7 @@ async def cb_pick(q, ctx, idx: int):
         elif o.kind == "card":
             from cards import Card, Suit
             suit = next(s for s in Suit if s.key == o.suit_key)
-            run.deck.append(Card(o.rank, suit, o.enhancement))
+            run.deck.append(Card(o.rank, suit, o.enhancement, seal=o.seal))
             msg = f"🎴 В колоду добавлена карта (теперь {len(run.deck)})."
     m.pending_pack.pop(uid, None)
     await q.answer("Выбрано")
@@ -587,7 +614,7 @@ async def cb_reroll(q, ctx):
     if run.money < shop.reroll_cost:
         return await q.answer("Недостаточно денег на реролл.")
     run.money -= shop.reroll_cost
-    m.shops[uid] = reroll(shop, m.rng, run.owned_joker_ids())
+    m.shops[uid] = reroll(shop, m.rng, run.owned_joker_ids(), run.vouchers)
     await q.answer("Реролл!")
     await q.edit_message_text(shop_text(run, m.shops[uid]), parse_mode="HTML",
                              reply_markup=shop_keyboard(run, m.shops[uid]))
@@ -774,7 +801,8 @@ async def resolve_pvp(ctx, m: Match):
     summary = ["💰 <b>Награды за PvP-раунд:</b>"]
     for rank, p in enumerate(survivors):
         base = place_money[rank] if rank < len(place_money) else 4
-        interest = min(5, max(0, p.money) // 5)
+        from vouchers import interest_cap
+        interest = min(interest_cap(p.vouchers), max(0, p.money) // 5)
         reward = base + interest
         p.money += reward
         summary.append(f"  {rank+1}. {p.name}: +${reward} (всего ${p.money})")
@@ -783,7 +811,7 @@ async def resolve_pvp(ctx, m: Match):
     # каждому живому — магазин (этап postshop), затем он сам начнёт новое анте
     for p in survivors:
         m.stage[p.user_id] = "postshop"
-        m.shops[p.user_id] = generate_shop(m.rng, p.owned_joker_ids())
+        m.shops[p.user_id] = generate_shop(m.rng, p.owned_joker_ids(), p.vouchers)
         try:
             await ctx.bot.send_message(
                 p.user_id, f"🛒 Магазин после PvP (впереди Анте {m.ante}).")
