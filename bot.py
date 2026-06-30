@@ -142,7 +142,7 @@ def shop_text(run: PlayerRun, shop: Shop) -> str:
 def shop_keyboard(run: PlayerRun, shop: Shop) -> InlineKeyboardMarkup:
     rows = []
     for i, it in enumerate(shop.items):
-        afford = run.money >= it.cost
+        afford = _can_afford(run, it.cost)
         label = f"Купить {i+1} (${it.cost})" if afford else f"🔒 {it.name}"
         rows.append([InlineKeyboardButton(label, callback_data=f"buy:{i}")])
     # управление джокерами: продать и (для не-первого) сдвинуть влево
@@ -349,7 +349,10 @@ async def cb_play(q, ctx):
     cards = rs.selected_cards()
     held = [c for i, c in enumerate(rs.hand) if i not in rs.selected]
     result = score_hand(cards, run, rs.modifier, rs.discards_left,
-                        held=held, rng=m.rng, is_final=(rs.hands_left == 1))
+                        held=held, rng=m.rng, is_final=(rs.hands_left == 1),
+                        round_hand_types=set(rs.hand_types_played))
+    rs.hand_types_played.add(result.hand_type)
+    run.hand_type_plays[result.hand_type] = run.hand_type_plays.get(result.hand_type, 0) + 1
     rs.score += result.total
     if result.money_earned:
         run.money += result.money_earned
@@ -357,7 +360,7 @@ async def cb_play(q, ctx):
         rs.to_destroy.extend(result.shattered)
     rs.remove_selected()
     dropped = []
-    if rs.modifier.discard_random:
+    if rs.modifier.discard_random and not any(j.id == "chicot" for j in run.jokers):
         dropped = rs.drop_random(rs.modifier.discard_random, m.rng)
     rs.hands_left -= 1
     await q.answer(f"{result.hand_name}: +{result.total}")
@@ -390,6 +393,13 @@ async def cb_discard(q, ctx):
     if not rs.selected:
         return await q.answer("Выбери карты для сброса.")
     purple = [c for c in rs.selected_cards() if c.seal == "purple"]
+    if any(j.id == "faceless" for j in run.jokers):
+        from poker import is_face as _isf
+        from scoring import build_rules as _br
+        if sum(1 for c in rs.selected_cards() if _isf(c, _br(run))) >= 3:
+            run.money += 5
+            await ctx.bot.send_message(uid, "🃏 Безликий: сброшено 3+ фигурные → +$5")
+    run.cards_discarded += len(rs.selected)
     rs.remove_selected()
     rs.discards_left -= 1
     rs.deal()
@@ -481,15 +491,22 @@ async def finish_pve(q, ctx, m: Match, run: PlayerRun, won: bool):
         await ctx.bot.send_message(
             uid, f"✅ {blind_name} побит! +${reward} (всего ${run.money}).")
     else:
-        run.lives -= 1
-        await ctx.bot.send_message(
-            uid, f"❌ {blind_name} не побит. −1 жизнь. {lives_str(run.lives)}")
-        if run.lives <= 0:
-            run.eliminated = True
-            await ctx.bot.send_message(uid, "☠️ Ты выбыл из матча.")
+        rs = m.rounds.get(uid)
+        bones = next((j for j in run.jokers if j.id == "mr_bones"), None)
+        if bones and rs and rs.target and rs.score >= rs.target * 0.25:
+            run.jokers.remove(bones)
             await ctx.bot.send_message(
-                m.chat_id, f"☠️ {run.name} выбыл, не пройдя {blind_name.lower()}.")
-            return await check_pve_eliminations(ctx, m)
+                uid, f"💀 Мистер Кости спас тебя от смерти (и исчез)! {blind_name} зачтён.")
+        else:
+            run.lives -= 1
+            await ctx.bot.send_message(
+                uid, f"❌ {blind_name} не побит. −1 жизнь. {lives_str(run.lives)}")
+            if run.lives <= 0:
+                run.eliminated = True
+                await ctx.bot.send_message(uid, "☠️ Ты выбыл из матча.")
+                await ctx.bot.send_message(
+                    m.chat_id, f"☠️ {run.name} выбыл, не пройдя {blind_name.lower()}.")
+                return await check_pve_eliminations(ctx, m)
     # магазин
     m.shops[uid] = generate_shop(m.rng, run.owned_joker_ids(), run.vouchers)
     await ctx.bot.send_message(uid, shop_text(run, m.shops[uid]),
@@ -508,6 +525,14 @@ async def check_pve_eliminations(ctx, m: Match):
 
 
 # ───────────────────────── магазин ─────────────────────────
+def _debt_limit(run) -> int:
+    return 20 if any(j.id == "credit_card" for j in run.jokers) else 0
+
+
+def _can_afford(run, cost: int) -> bool:
+    return run.money - cost >= -_debt_limit(run)
+
+
 async def cb_buy(q, ctx, slot: int):
     uid = q.from_user.id
     m = match_of(uid)
@@ -517,7 +542,7 @@ async def cb_buy(q, ctx, slot: int):
     if not shop or slot >= len(shop.items):
         return await q.answer()
     it = shop.items[slot]
-    if run.money < it.cost:
+    if not _can_afford(run, it.cost):
         return await q.answer("Недостаточно денег.")
     # бустер-пак: списываем деньги и открываем выбор
     if it.kind == "pack":
@@ -533,7 +558,7 @@ async def cb_buy(q, ctx, slot: int):
     tarot_result = None
     if it.kind == "joker":
         if not run.add_joker(it.ref, edition=it.edition):
-            return await q.answer("Уже есть этот джокер или слот занят (макс 5).")
+            return await q.answer(f"Уже есть этот джокер или слот занят (макс {run.joker_slots()}).")
     elif it.kind == "planet":
         run.level_up(it.ref)
     elif it.kind == "tarot":
@@ -591,7 +616,7 @@ async def cb_pick(q, ctx, idx: int):
             if run.add_joker(o.ref, edition=o.edition):
                 msg = f"🃏 Получен джокер: {o.name}"
             else:
-                msg = "Нет места для джокера (макс 5) — карта пропала."
+                msg = f"Нет места для джокера (макс {run.joker_slots()}) — карта пропала."
         elif o.kind == "card":
             from cards import Card, Suit
             suit = next(s for s in Suit if s.key == o.suit_key)
@@ -611,9 +636,10 @@ async def cb_reroll(q, ctx):
     if not m:
         return await q.answer()
     run = m.players[uid]; shop = m.shops.get(uid)
-    if run.money < shop.reroll_cost:
+    if not _can_afford(run, shop.reroll_cost):
         return await q.answer("Недостаточно денег на реролл.")
     run.money -= shop.reroll_cost
+    run.rerolls_run += 1
     m.shops[uid] = reroll(shop, m.rng, run.owned_joker_ids(), run.vouchers)
     await q.answer("Реролл!")
     await q.edit_message_text(shop_text(run, m.shops[uid]), parse_mode="HTML",
@@ -632,6 +658,7 @@ async def cb_sell_joker(q, ctx, idx: int):
     j = run.jokers.pop(idx)
     gain = sell_value(j)
     run.money += gain
+    run.cards_sold += 1
     await q.answer(f"Продан {j.name} (+${gain})")
     shop = m.shops.get(uid)
     await q.edit_message_text(shop_text(run, shop), parse_mode="HTML",

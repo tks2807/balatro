@@ -96,10 +96,11 @@ def _wraith(run, rng):
 
 def _the_soul(run, rng):
     from jokers import ALL_JOKERS
-    pool = [j for j in ALL_JOKERS if j.rarity == "rare" and j.id not in run.owned_joker_ids()]
+    leg = [j for j in ALL_JOKERS if j.rarity == "legendary" and j.id not in run.owned_joker_ids()]
+    pool = leg or [j for j in ALL_JOKERS if j.rarity == "rare" and j.id not in run.owned_joker_ids()]
     if pool and len(run.jokers) < run.joker_slots():
         j = rng.choice(pool); run.add_joker(j.id)
-        return f"☄️ Душа создала редкого джокера 🃏 {j.name}!"
+        return f"☄️ Душа создала легендарного джокера 🃏 {j.name}!"
     return "Нет места/пула для джокера."
 
 def _ectoplasm(run, rng):

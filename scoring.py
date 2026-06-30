@@ -88,6 +88,7 @@ def build_rules(run):
         shortcut="shortcut" in ids,
         smeared="smeared" in ids,
         pareidolia="pareidolia" in ids,
+        splash="splash" in ids,
     )
 
 
@@ -108,13 +109,19 @@ def _retrigger_count(card, run, rules, is_final) -> int:
 
 def score_hand(played: list[Card], run, modifier: Modifier = NONE,
                discards_left: int = 0, held: list[Card] | None = None,
-               rng=None, is_final: bool = False) -> ScoreResult:
+               rng=None, is_final: bool = False, round_hand_types=None) -> ScoreResult:
     import random as _r
     from poker import is_face as _is_face
     rng = rng or _r.Random()
     rules = build_rules(run)
+    if any(j.id == "chicot" for j in run.jokers):
+        modifier = NONE
+    prob_mult = 2 if any(j.id == "oops" for j in run.jokers) else 1
     hand_type, scoring = evaluate(played, rules)
 
+    # Splash: скорятся все сыгранные карты
+    if rules.splash:
+        scoring = list(played)
     # дебаффнутые карты всё ещё формируют комбинацию, но не дают чипов/эффектов
     active = [c for c in scoring if not modifier.is_debuffed(c)]
 
@@ -135,6 +142,9 @@ def score_hand(played: list[Card], run, modifier: Modifier = NONE,
         held=held or [],
     )
     ctx.rules = rules
+    ctx.prob_mult = prob_mult
+    ctx.is_final = is_final
+    ctx.round_hand_types = round_hand_types or set()
     shattered = []
     has_mime = any(j.id == "mime" for j in run.jokers)
 
@@ -157,12 +167,12 @@ def score_hand(played: list[Card], run, modifier: Modifier = NONE,
             elif c.enhancement == "glass":
                 ctx.mult *= 2
                 if t == 0: breakdown.append(f"  🔷 {c}: ×2 mult{tag}")
-                if rng.random() < 0.25 and c not in shattered:
+                if rng.random() < 0.25 * prob_mult and c not in shattered:
                     shattered.append(c)
             elif c.enhancement == "lucky":
-                if rng.random() < 0.2:
+                if rng.random() < 0.2 * prob_mult:
                     ctx.mult += 20; breakdown.append(f"  🍀 {c}: +20 mult!")
-                if rng.random() < 1/15:
+                if rng.random() < prob_mult/15:
                     ctx.money_earned += 20; breakdown.append(f"  🍀 {c}: +$20!")
             if c.edition == "foil":
                 ctx.chips += 50

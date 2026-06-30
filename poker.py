@@ -47,6 +47,7 @@ class Rules:
     shortcut: bool = False       # стрит с разрывами в 1 ранг
     smeared: bool = False        # червы=бубны, пики=трефы для флеша
     pareidolia: bool = False     # все карты считаются фигурными
+    splash: bool = False         # все сыгранные карты скорятся
 
 
 DEFAULT_RULES = Rules()

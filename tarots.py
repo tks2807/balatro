@@ -79,7 +79,7 @@ def _emperor(run, targets, rng):
 def _judgement(run, targets, rng):
     from jokers import ALL_JOKERS
     pool = [j for j in ALL_JOKERS if j.id not in run.owned_joker_ids()]
-    if len(run.jokers) >= 5 or not pool:
+    if len(run.jokers) >= run.joker_slots() or not pool:
         return "Нет места для нового джокера."
     j = rng.choice(pool)
     run.add_joker(j.id)
@@ -142,6 +142,7 @@ def _eligible(deck: list[Card], filt: str) -> list[Card]:
 
 def use_tarot(tarot: Tarot, run, rng) -> str:
     """Подбирает случайные цели в колоде игрока и применяет таро."""
+    run.tarots_used += 1
     targets = []
     if tarot.n_targets > 0:
         pool = _eligible(run.deck, tarot.target_filter)

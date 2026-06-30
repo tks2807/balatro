@@ -28,6 +28,19 @@ class Shop:
     rerolls_done: int = 0
 
 
+RARITY_WEIGHTS = {"common": 70, "uncommon": 25, "rare": 5, "legendary": 0}
+
+
+def pick_joker(pool, rng, allow_legendary=False):
+    cand = [j for j in pool if allow_legendary or j.rarity != "legendary"]
+    if not cand:
+        return None
+    weights = [max(0, RARITY_WEIGHTS.get(j.rarity, 10)) for j in cand]
+    if sum(weights) == 0:
+        return rng.choice(cand)
+    return rng.choices(cand, weights=weights)[0]
+
+
 def _joker_item(j: Joker, rng, ed_chance=EDITION_CHANCE) -> ShopItem:
     edition = ""
     cost = j.cost
@@ -67,7 +80,8 @@ def _random_item(rng, pool, taken, vouchers):
     kinds += ["tarot", "planet", "pack"]; weights += [w_tarot, w_planet, w_pack]
     kind = rng.choices(kinds, weights=weights)[0]
     if kind == "joker":
-        return _joker_item(rng.choice(rest), rng, ed)
+        jj = pick_joker(rest, rng)
+        return _joker_item(jj, rng, ed) if jj else _tarot_item(rng.choice(ALL_TAROTS))
     if kind == "tarot":
         return _tarot_item(rng.choice(ALL_TAROTS))
     if kind == "planet":
@@ -82,8 +96,9 @@ def generate_shop(rng, owned_joker_ids: set[str], vouchers=None) -> Shop:
     n_slots = V.shop_slots(vset)
     ed = V.edition_chance(vset)
     items: list[ShopItem] = []
-    if pool:
-        items.append(_joker_item(rng.choice(pool), rng, ed))
+    j0 = pick_joker(pool, rng)
+    if j0:
+        items.append(_joker_item(j0, rng, ed))
     while len(items) < n_slots:
         taken = {i.ref for i in items}
         items.append(_random_item(rng, pool, taken, vset))
@@ -157,7 +172,12 @@ def generate_pack_options(ptype: str, rng, owned_joker_ids: set[str]) -> list[Pa
             opts.append(PackOption("planet", k, f"🪐 {pname} — качает «{HAND_NAMES_RU[ht]}»"))
     elif content == "joker":
         pool = [j for j in ALL_JOKERS if j.id not in owned_joker_ids]
-        for j in rng.sample(pool, min(n, len(pool))) if pool else []:
+        seen = set()
+        for _ in range(n):
+            j = pick_joker([x for x in pool if x.id not in seen], rng)
+            if not j:
+                break
+            seen.add(j.id)
             ed = rng.choice(["", "", "", "foil", "holo", "poly"])
             label = j.name + (f" {EDITIONS[ed][1]}" if ed else "")
             opts.append(PackOption("joker", j.id, f"🃏 {label} — {j.desc}", edition=ed))
